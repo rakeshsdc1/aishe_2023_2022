@@ -99,6 +99,9 @@ DEFAULT_CONFIG = {
             "English": "M.A. (Master of Arts)",
             "Malayalam": "M.A. (Master of Arts)",
             "Hindi": "M.A. (Master of Arts)",
+            "Microbiology": "M.Sc. (Master of Science)",
+            "History": "M.A. (Master of Arts)",
+            "Communicative English": "M.A. (Master of Arts)",
         },
         "PhD": {"*": "Ph.D. (Doctor of Philosophy)"},
     },
@@ -535,7 +538,7 @@ def _classify_row(r, cfg: dict) -> dict:
     gender, fee = _gender(r["Gender"]), _fee(r["Fee Concession"])
     comm = (r["Community"] or "").strip()
     category, rule_ews = "UNMAPPED", False
-    for rule in cfg["community_rules"]:
+    for rule in list(cfg.get("extra_community_rules", [])) + list(cfg["community_rules"]):
         if re.search(rule["pattern"], comm, flags=re.I):
             category, rule_ews = rule["category"], bool(rule.get("ews"))
             break

@@ -1,8 +1,8 @@
 # CampusLedger Register
 
-Reads the University of Kerala **Register of Candidates** PDFs (one course, one admission year; no gender column).
+Reads the University of Kerala **Register of Candidates** as text PDFs (one course, one admission year) or as an Excel file (one sheet per course, with an Admn Year column). The register has no gender column.
 
-1. **Step 1** - upload the PDFs. The app makes one Excel *gender sheet* per course with a Gender drop-down (Male / Female / Other), Status and From session (TC / discontinued) and category overrides.
+1. **Step 1** - upload the register. The app makes one Excel *gender sheet* per discipline (all admission years together) with a Gender drop-down (Male / Female / Other), Status and From session (TC / discontinued) and category overrides.
 2. **Step 2** - upload the completed sheets. You get the same reports as CampusLedger: dashboard, category-wise enrolment grids, category and fee-concession tables, programme-wise and consolidated Excel files (every file name carries the academic session and programme).
 
 Nothing is stored by the app: files are processed in memory. Keep the completed gender sheets safe; they are the record. Update Status / From session in them every year and upload them again.

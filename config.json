@@ -3,5 +3,12 @@
   "credit_line": "CampusLedger - IQAC Student Data Dashboard, Sanatana Dharma College, Alappuzha. Developed by Dr. Rakesh Chandran S. B, IQAC Coordinator and Associate Professor of Physics, Sanatana Dharma College, Alappuzha. - an IQAC SD College initiative.",
   "pg_duration": 2,
   "ug_default_duration": 3,
-  "ews_from_fee_concession": true
+  "ews_from_fee_concession": true,
+  "extra_community_rules": [
+    {
+      "pattern": "\\bkpcr\\b",
+      "category": "General",
+      "ews": true
+    }
+  ]
 }

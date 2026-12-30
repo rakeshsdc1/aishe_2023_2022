@@ -73,6 +73,10 @@ def parse_register_pdf(data: bytes, filename: str, cfg: dict) -> dict:
                     cells = [_clean(c) for c in r]
                     if len(cells) >= 9 and re.fullmatch(r"\d+\.?", cells[0]) and re.fullmatch(r"\d{8,}", cells[1]):
                         rows.append(cells[:9])
+    if not head_text.strip():
+        problems.append("This PDF has no text: it is a picture (screenshot or scan) of the register page. The app cannot "
+                        "read it reliably. Open the register on the University site and save it again with Print > "
+                        "Save as PDF (Chrome), then upload that file.")
     m_year = re.search(r"Register of Candidates\s*\((\d{4})\)", head_text)
     m_course = re.search(r"Course\s*:\s*(.+?)\s*\(\s*(\d+)\s*\)", head_text)
     m_col = re.search(r"College\s*:\s*(.+?)\s*\(\s*\d+\s*\)", head_text)
@@ -83,9 +87,9 @@ def parse_register_pdf(data: bytes, filename: str, cfg: dict) -> dict:
     if adm is None and len(df):
         adm = 2000 + int(df["code"].iloc[0][3:5])          # code = course(3) + year(2) + college(3) + serial(3)
         problems.append(f"Admission year not found in the heading; taken from the candidate code: {adm}.")
-    if not len(df):
+    if head_text.strip() and not len(df):
         problems.append("No student rows were found. Is this the 'Register of Candidates' page saved as PDF?")
-    if not course:
+    if head_text.strip() and not course:
         problems.append("Course name not found in the heading.")
     if len(df):
         df["fee"] = df["fee"].map(lambda v: "Yes" if v.lower().startswith("y") else "No" if v.lower().startswith("n") else v)
@@ -100,21 +104,109 @@ def parse_register_pdf(data: bytes, filename: str, cfg: dict) -> dict:
         if len(bad):
             problems.append(f"{len(bad)} date(s) of birth not in dd/mm/yyyy form.")
     info = course_info(course, adm, cfg)
-    if info["problem"]:
+    if info["problem"] and course:
         problems.append(info["problem"])
     return {"file": filename, "course": course, "course_code": ccode, "adm_year": adm, "programme": info["Programme"],
             "discipline": info["Discipline"], "level": info["Level"], "stream": info["stream"],
             "college": _clean(m_col.group(1)) if m_col else "", "students": df, "problems": problems}
 
 
+# ----------------------------------------------------------------------------- register already converted to Excel
+_XL_KEYS = {"admnyear": "adm", "admissionyear": "adm", "yearofadmission": "adm", "slno": "sl", "sl": "sl", "no": "sl",
+            "candidatecode": "code", "code": "code", "name": "name", "studid": "studid", "studentid": "studid",
+            "studentidno": "studid", "dob": "dob", "dateofbirth": "dob", "religion": "religion", "caste": "caste",
+            "community": "community", "comunity": "community", "concession": "fee", "feeconcession": "fee"}
+
+
+def _fmt_dob(v) -> str:
+    if hasattr(v, "strftime"):
+        return v.strftime("%d/%m/%Y")
+    s_ = _clean(v)
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(?: 00:00:00)?", s_)
+    return f"{m.group(3)}/{m.group(2)}/{m.group(1)}" if m else s_
+
+
+def parse_register_excel(data: bytes, filename: str, cfg: dict) -> list[dict]:
+    """A register converted to Excel: one sheet per course (sheet name = course, e.g. 'MSc Botany'), columns
+    Admn Year, Sl No, Candidate Code, Name, Stud ID, DOB, Religion, Caste, Community, Concession.
+    Returns one register dict for each sheet and admission year."""
+    out = []
+    book = pd.read_excel(io.BytesIO(data), sheet_name=None, dtype=object)
+    for sheet, df in book.items():
+        problems = []
+        cmap = {}
+        for c in df.columns:
+            k = _XL_KEYS.get(re.sub(r"[^a-z0-9]", "", str(c).lower()))
+            if k and k not in cmap:
+                cmap[k] = c
+        need = ["code", "name", "community", "fee"]
+        miss = [k for k in need if k not in cmap]
+        if miss:
+            out.append({"file": f"{filename} / {sheet}", "course": str(sheet), "course_code": "", "adm_year": None,
+                        "programme": "", "discipline": "", "level": "", "stream": "", "college": "",
+                        "students": pd.DataFrame(columns=REG_FIELDS),
+                        "problems": [f"Sheet '{sheet}' skipped: columns not found: {', '.join(miss)}."]})
+            continue
+        d = pd.DataFrame({f: (df[cmap[f]] if f in cmap else "") for f in REG_FIELDS + ["adm"]})
+        d = d[d["code"].map(_clean).ne("") | d["name"].map(_clean).ne("")].copy()
+        for f in REG_FIELDS + ["adm"]:
+            d[f] = d[f].map(_fmt_dob) if f == "dob" else d[f].map(_clean)
+        d["sl"] = d["sl"].str.replace(r"\.0$", "", regex=True)
+        d["code"] = d["code"].str.replace(r"\.0$", "", regex=True)
+        d["fee"] = d["fee"].map(lambda v: "Yes" if v.lower().startswith("y") else "No" if v.lower().startswith("n") else v)
+        d["_year"] = pd.to_numeric(d["adm"].str.extract(r"(\d{4})")[0], errors="coerce")
+        miss_y = d["_year"].isna()
+        if miss_y.any():                                   # fall back to the year inside the candidate code
+            d.loc[miss_y, "_year"] = 2000 + pd.to_numeric(d.loc[miss_y, "code"].str[3:5], errors="coerce")
+        if d["_year"].isna().any():
+            problems.append(f"{int(d['_year'].isna().sum())} row(s) without an admission year were left out.")
+            d = d[d["_year"].notna()]
+        for yr, g in d.groupby("_year"):
+            g = g[REG_FIELDS].reset_index(drop=True)
+            info = course_info(str(sheet), int(yr), cfg)
+            pr = list(problems)
+            if info["problem"]:
+                pr.append(info["problem"])
+            bad_code = g[g["code"].str[3:5] != str(int(yr))[2:]]
+            if len(bad_code):
+                pr.append(f"{len(bad_code)} candidate code(s) do not match admission year {int(yr)} "
+                          f"(first: {bad_code['code'].iloc[0]}).")
+            if g["code"].duplicated().any():
+                pr.append(f"Repeated candidate codes: {g[g['code'].duplicated()]['code'].tolist()[:5]}")
+            if (g["code"] == "").any():
+                pr.append("Some rows have no candidate code.")
+            bad = g[~g["dob"].str.fullmatch(r"\d{2}/\d{2}/\d{4}")]
+            if len(bad):
+                pr.append(f"{len(bad)} date(s) of birth not in dd/mm/yyyy form.")
+            out.append({"file": f"{filename} / {sheet}", "course": str(sheet), "course_code": g["code"].iloc[0][:3],
+                        "adm_year": int(yr), "programme": info["Programme"], "discipline": info["Discipline"],
+                        "level": info["Level"], "stream": info["stream"], "college": "", "students": g,
+                        "problems": pr})
+    return out
+
+
 # ----------------------------------------------------------------------------- gender sheet (Excel)
-def sheet_filename(reg: dict) -> str:
-    return (f"Gender_sheet_{a.safe_name(reg['level'] or 'UG')}_{a.prog_tag(reg['programme'])}_"
-            f"{a.safe_name(reg['discipline'] or reg['course'])}_Adm{reg['adm_year']}.xlsx")
+def group_regs(regs: list[dict]) -> dict:
+    """One gender sheet per discipline: every admission year of the same course goes into the same file."""
+    groups = {}
+    for r in regs:
+        if len(r["students"]):
+            groups.setdefault((r["level"] or "UG", r["stream"] or r["course"], r["discipline"] or r["course"]), []).append(r)
+    return {k: sorted(v, key=lambda x: x["adm_year"] or 0) for k, v in groups.items()}
 
 
-def gender_sheet_bytes(reg: dict, cfg: dict) -> bytes:
-    df = reg["students"]
+def sheet_filename(group: list[dict]) -> str:
+    r = group[0]
+    ptag = re.sub(r"[^A-Za-z]", "", r["stream"]) if r["level"] == "PG" else a.prog_tag(r["programme"]).split("-")[0]
+    years = sorted({int(x["adm_year"]) for x in group})
+    yrs = "-".join(str(y) for y in years)
+    return f"Gender_sheet_{a.safe_name(r['level'] or 'UG')}_{ptag}_{a.safe_name(r['discipline'] or r['course'])}_Adm{yrs}.xlsx"
+
+
+def gender_sheet_bytes(group, cfg: dict) -> bytes:
+    group = [group] if isinstance(group, dict) else group
+    reg = group[0]
+    df = pd.concat([g["students"].assign(reg_i=i) for i, g in enumerate(group)], ignore_index=True)
     buf = io.BytesIO()
     wb = xlsxwriter.Workbook(buf, {"in_memory": True})
     base = {"font_name": "Arial", "font_size": 10, "border": 1}
@@ -128,9 +220,10 @@ def gender_sheet_bytes(reg: dict, cfg: dict) -> bytes:
     ws = wb.add_worksheet(SHEET)
     lines = [
         ("CampusLedger - gender sheet", None),
-        ("College", cfg["college_name"]), ("Register file", reg["file"]), ("Course (register)", f"{reg['course']} ({reg['course_code']})"),
-        ("Programme", reg["programme"]), ("Discipline", reg["discipline"]), ("Admission year", str(reg["adm_year"])),
-        ("Students", str(len(df))),
+        ("College", cfg["college_name"]), ("Register file(s)", "; ".join(g["file"] for g in group)),
+        ("Course (register)", reg["course"]),
+        ("Programme", "; ".join(dict.fromkeys(g["programme"] for g in group))), ("Discipline", reg["discipline"]),
+        ("Admission year(s)", ", ".join(str(g["adm_year"]) for g in group)), ("Students", str(len(df))),
         ("", None),
         ("What to do", None),
         ("1", "In the yellow Gender column choose Male, Female or Other for every student (cells left empty turn red)."),
@@ -153,8 +246,10 @@ def gender_sheet_bytes(reg: dict, cfg: dict) -> bytes:
     for c, h in enumerate(LIST_COLS):
         ws.write(0, c, h, f_edit_h if h in EDITABLE else f_auto_h)
     for i, r in enumerate(df.itertuples(index=False), start=1):
-        vals = {"Sl.No": int(str(r.sl).rstrip(".")), "Course (register)": reg["course"], "Programme": reg["programme"],
-                "Discipline": reg["discipline"], "Admission Year": str(reg["adm_year"]), "Candidate Code": r.code,
+        gr = group[int(r.reg_i)]
+        vals = {"Sl.No": int(re.sub(r"\D", "", str(r.sl)) or 0), "Course (register)": gr["course"],
+                "Programme": gr["programme"], "Discipline": gr["discipline"], "Admission Year": str(gr["adm_year"]),
+                "Candidate Code": r.code,
                 "Name": r.name, "Student ID": r.studid, "Date of Birth": r.dob, "Gender": "", "Religion": r.religion,
                 "Caste": r.caste, "Community": r.community, "Fee Concession": r.fee, "Status": "Active",
                 "From session": "", "Remarks": "", "Category override": "", "EWS override": ""}
@@ -195,9 +290,8 @@ def gender_sheet_bytes(reg: dict, cfg: dict) -> bytes:
 def gender_sheets_zip(regs: list[dict], cfg: dict) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for r in regs:
-            if len(r["students"]):
-                z.writestr(sheet_filename(r), gender_sheet_bytes(r, cfg))
+        for g in group_regs(regs).values():
+            z.writestr(sheet_filename(g), gender_sheet_bytes(g, cfg))
     return buf.getvalue()
 
 

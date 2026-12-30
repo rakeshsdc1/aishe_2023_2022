@@ -80,43 +80,49 @@ with st.sidebar:
 
 
 @st.cache_data(show_spinner="Reading the register ...")
-def read_pdf(data: bytes, name: str):
-    return rp.parse_register_pdf(data, name, cfg)
+def read_register(data: bytes, name: str):
+    if name.lower().endswith(".pdf"):
+        return [rp.parse_register_pdf(data, name, cfg)]
+    return rp.parse_register_excel(data, name, cfg)
 
 
 if step.startswith("1"):
     st.title(f"📊 {APP_NAME}")
-    st.subheader("Step 1 - gender sheets from the University register PDFs")
-    st.markdown("The register of candidates has no gender column. Upload the PDF of each course (one PDF per course "
-                "and admission year). The app makes one Excel sheet for each course with a **Gender** drop-down "
-                "(Male, Female, Other), plus Status / From session (TC, discontinued) and category overrides. Fill "
-                "them in, then use **Step 2**.")
-    pdfs = st.file_uploader("Register of Candidates PDF file(s)", type=["pdf"], accept_multiple_files=True)
+    st.subheader("Step 1 - gender sheets from the University register (PDF or Excel)")
+    st.markdown("The register of candidates has no gender column. Upload the register as **PDF** (one PDF per course "
+                "and admission year, saved as a text PDF) or as **Excel** (one sheet per course, sheet name like "
+                "*MSc Botany*, columns Admn Year, Sl No, Candidate Code, Name, Stud ID, DOB, Religion, Caste, "
+                "Community, Concession). The app makes one Excel *gender sheet* for each discipline, with all its "
+                "admission years, a **Gender** drop-down (Male, Female, Other), Status / From session (TC, "
+                "discontinued) and category overrides. Fill them in, then use **Step 2**.")
+    pdfs = st.file_uploader("Register file(s): PDF or Excel", type=["pdf", "xlsx"], accept_multiple_files=True)
     if pdfs:
         regs, rows = [], []
         for f in pdfs:
             try:
-                r = read_pdf(f.getvalue(), f.name)
+                found = read_register(f.getvalue(), f.name)
             except Exception as e:
                 rows.append({"File": f.name, "Course": "", "Admission year": "", "Programme": "", "Discipline": "",
-                             "Students": 0, "Problems": f"Could not read the PDF: {e}"})
+                             "Students": 0, "Problems": f"Could not read the file: {e}"})
                 continue
-            regs.append(r)
-            rows.append({"File": f.name, "Course": r["course"], "Admission year": r["adm_year"],
-                         "Programme": r["programme"], "Discipline": r["discipline"], "Students": len(r["students"]),
-                         "Problems": "; ".join(r["problems"]) or "none"})
+            for r in found:
+                regs.append(r)
+                rows.append({"File": r["file"], "Course": r["course"], "Admission year": r["adm_year"],
+                             "Programme": r["programme"], "Discipline": r["discipline"], "Students": len(r["students"]),
+                             "Problems": "; ".join(r["problems"]) or "none"})
         st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
-        ok = [r for r in regs if len(r["students"])]
-        if ok:
-            st.download_button("Download all gender sheets (ZIP)", rp.gender_sheets_zip(ok, cfg),
+        groups = rp.group_regs(regs)
+        if groups:
+            st.download_button("Download all gender sheets (ZIP)", rp.gender_sheets_zip(regs, cfg),
                                file_name=f"{APP_NAME.replace(' ', '')}_gender_sheets.zip", mime="application/zip")
-            for r in ok:
-                st.download_button(f"{r['course']} - admission {r['adm_year']} ({len(r['students'])} students)",
-                                   rp.gender_sheet_bytes(r, cfg), file_name=rp.sheet_filename(r),
+            for k, g in groups.items():
+                nst = sum(len(x["students"]) for x in g)
+                st.download_button(f"{g[0]['course']} - admission {', '.join(str(x['adm_year']) for x in g)} "
+                                   f"({nst} students)", rp.gender_sheet_bytes(g, cfg), file_name=rp.sheet_filename(g),
                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                   key="dl_" + r["file"])
+                                   key="dl_" + "|".join(map(str, k)))
             with st.expander("Preview of the first course"):
-                st.dataframe(ok[0]["students"].rename(columns={
+                st.dataframe(groups[next(iter(groups))][0]["students"].rename(columns={
                     "sl": "#", "code": "Candidate Code", "name": "Name", "studid": "Student ID", "dob": "DOB",
                     "religion": "Religion", "caste": "Caste", "community": "Community", "fee": "Fee concession"}),
                     use_container_width=True, hide_index=True)
