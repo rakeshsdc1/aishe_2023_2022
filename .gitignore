@@ -1,0 +1,9 @@
+.streamlit/secrets.toml
+secrets.toml
+status_log.csv
+*.xlsx
+*.zip
+*.pdf
+__pycache__/
+.venv/
+.DS_Store
