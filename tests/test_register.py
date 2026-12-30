@@ -21,7 +21,9 @@ assert regs[0]["programme"] == "B.A. (3 years)" and regs[2]["programme"] == "B.S
 # step 1: gender sheets
 zb = rp.gender_sheets_zip(regs, cfg)
 z = zipfile.ZipFile(io.BytesIO(zb))
-assert len(z.namelist()) == len(regs), z.namelist()
+groups = rp.group_regs(regs)
+assert len(z.namelist()) == len(groups)
+assert any("Adm2023-2025" in n for n in z.namelist()), z.namelist()     # Physics 2023 + 2025 share one sheet
 print(z.namelist())
 # fill gender like a teacher would: alternate Male / Female / Other, mark one TC from 2026-27 and one discontinued 2025-26
 files = []
@@ -33,7 +35,7 @@ for n in z.namelist():
     assert ws.cell(2, gi + 1).value in (None, "")                      # empty until the teacher fills it
     for i, row in enumerate(range(2, ws.max_row + 1)):
         ws.cell(row, gi + 1).value = ["Male", "Female", "Female", "Other"][i % 4] if i % 4 != 3 else "Female"
-    if "2023" in n and "English" in n:
+    if "English" in n:
         ws.cell(5, si + 1).value, ws.cell(5, fi + 1).value = "TC", "2025-26"
         ws.cell(6, si + 1).value, ws.cell(6, fi + 1).value = "Discontinued", "2024-25"
     b = io.BytesIO(); wb.save(b); files.append((n, b.getvalue()))
@@ -42,7 +44,7 @@ for n in z.namelist():
 raw, tables, problems = rp.read_student_lists(files)
 assert not problems, problems
 stu, notes = fd.normalise(raw, cfg)
-assert len(stu) == sum(len(r["students"]) for r in regs) and set(stu.gender) <= {"M", "F", "O"}
+assert len(stu) == sum(len(r["students"]) for r in regs), (len(stu), sum(len(r["students"]) for r in regs)) and set(stu.gender) <= {"M", "F", "O"}
 sr = sh.read_status_tables(tables)
 assert len(sr["status_map"]) == 2 and not sr["warnings"], sr["warnings"]
 for start in (2023, 2024, 2025, 2026):
@@ -63,3 +65,29 @@ for start in (2023, 2024, 2025, 2026):
         assert (res.students.Status == "Active").sum() == len(en) - 1      # only the 2024-25 discontinued is out
 assert len(sr["status_map"]) == 2
 print("ALL OK")
+
+# a register converted to Excel (one sheet per course, Admn Year column) is read the same way
+xl = os.environ.get("REGISTER_XLSX")
+if xl:
+    xr = rp.parse_register_excel(open(xl, "rb").read(), os.path.basename(xl), cfg)
+    assert all(not r["problems"] for r in xr), [r["problems"] for r in xr]
+    assert {r["level"] for r in xr} == {"PG"} and len(rp.group_regs(xr)) == len(set(r["discipline"] for r in xr))
+    z2 = zipfile.ZipFile(io.BytesIO(rp.gender_sheets_zip(xr, cfg)))
+    fl = []
+    for n in z2.namelist():
+        wb = openpyxl.load_workbook(io.BytesIO(z2.read(n))); ws = wb["Student List"]
+        gi = [c.value for c in ws[1]].index("Gender")
+        for row in range(2, ws.max_row + 1):
+            ws.cell(row, gi + 1).value = "Female" if row % 3 else "Male"
+        b = io.BytesIO(); wb.save(b); fl.append((n, b.getvalue()))
+    raw2, tb2, pr2 = rp.read_student_lists(fl)
+    stu2, _ = fd.normalise(raw2, cfg)
+    assert len(stu2) == sum(len(r["students"]) for r in xr) and set(stu2.Level) == {"PG"} and set(stu2.duration) == {2}
+    for start in (2023, 2024, 2025):
+        c = dict(cfg, survey_year_start=start, survey_label=fd.session_label(start), fixed_year_of_study=None)
+        en, info = fd.enrolment_for_session(stu2, start, {}, {})
+        parsed, meta = fd.to_lists(en)
+        res = a.build_outputs(parsed, meta, c, include_details=False)
+        print("Excel register", fd.session_label(start), "students:", len(en), "| years:", sorted(en.year.unique().tolist()),
+              "| beyond duration:", info["beyond_duration"], "| tally not OK:", int((~res.tally["Result"].eq("OK")).sum()),
+              "| Programme:", sorted(set(res.students.Programme)))
