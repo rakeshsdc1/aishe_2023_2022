@@ -45,7 +45,7 @@ raw, tables, problems = rp.read_student_lists(files)
 assert not problems, problems
 stu, notes = fd.normalise(raw, cfg)
 assert len(stu) == sum(len(r["students"]) for r in regs), (len(stu), sum(len(r["students"]) for r in regs)) and set(stu.gender) <= {"M", "F", "O"}
-sr = sh.read_status_tables(tables)
+sr = sh.read_status_tables(tables, blank_means_all=True)
 assert len(sr["status_map"]) == 2 and not sr["warnings"], sr["warnings"]
 for start in (2023, 2024, 2025, 2026):
     c = dict(cfg, survey_year_start=start, survey_label=fd.session_label(start), fixed_year_of_study=None)
@@ -91,3 +91,21 @@ if xl:
         print("Excel register", fd.session_label(start), "students:", len(en), "| years:", sorted(en.year.unique().tolist()),
               "| beyond duration:", info["beyond_duration"], "| tally not OK:", int((~res.tally["Result"].eq("OK")).sum()),
               "| Programme:", sorted(set(res.students.Programme)))
+
+# TC / discontinued with an empty From session = left in every session
+wb = openpyxl.load_workbook(io.BytesIO(files[0][1])); ws = wb["Student List"]
+h = [c.value for c in ws[1]]
+ws.cell(3, h.index("Status") + 1).value = "TC"; ws.cell(3, h.index("From session") + 1).value = None
+b = io.BytesIO(); wb.save(b)
+raw3, tb3, _ = rp.read_student_lists([(files[0][0], b.getvalue())])
+stu3, _ = fd.normalise(raw3, cfg)
+sr3 = sh.read_status_tables(tb3, blank_means_all=True)
+assert len(sr3["missing_session"]) == 1 and not sr3["warnings"] and sr3["status_map"][code3 if False else list(sr3["status_map"])[0]]
+code3 = sr3["missing_session"]["Candidate Code"].iloc[0]
+for start in (2022, 2024, 2026):
+    en3, _i = fd.enrolment_for_session(stu3, start, sr3["status_map"], {})
+    row = en3[en3.code == code3]
+    assert row.empty or row.status.iloc[0] == "TC", (start, row.status.tolist())
+strict = sh.read_status_tables(tb3)
+assert len(strict["missing_session"]) == 1 and code3 not in strict["status_map"] and len(strict["warnings"]) == 1
+print("blank From session = TC in all sessions: OK")
