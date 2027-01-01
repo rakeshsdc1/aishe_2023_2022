@@ -161,9 +161,15 @@ if stu is None:
     st.stop()
 source = f"{len(lists)} uploaded sheet(s)"
 st.session_state["loaded_at"] = time.strftime("%d %b %Y %H:%M")
-st_res = sh.read_status_tables(tables)
+st_res = sh.read_status_tables(tables, blank_means_all=True)
 st_res["warnings"] += sh.check_codes(st_res, set(stu["code"]))
 status_map, corr_map = st_res["status_map"], st_res["corr_map"]
+_ms = st_res["missing_session"]
+if len(_ms):
+    st.warning(f"{len(_ms)} student(s) are marked TC / Discontinued with an empty **From session**, so they are treated "
+               "as TC in **all** sessions (left out of every report). If a student was in college for some sessions, "
+               "fill From session with the first session NOT attended (studied in 2024-25, TC in the next: 2025-26).")
+    st.dataframe(_ms, use_container_width=True, hide_index=True)
 
 # ----------------------------------------------------------------------------- filters
 with st.sidebar:

@@ -227,8 +227,9 @@ def gender_sheet_bytes(group, cfg: dict) -> bytes:
         ("", None),
         ("What to do", None),
         ("1", "In the yellow Gender column choose Male, Female or Other for every student (cells left empty turn red)."),
-        ("2", "TC / discontinued: choose the Status, and in From session the first academic session in which the student "
-              "is NOT in college (studied in 2024-25, TC in the next session = 2025-26). Default is Active."),
+        ("2", "TC / discontinued: choose the Status AND the From session (if From session is empty the student is "
+              "treated as TC in ALL sessions and the row turns red as a reminder). From session = the first academic session in "
+              "which the student is NOT in college (studied in 2024-25, TC in the next session = 2025-26)."),
         ("3", "Category override / EWS override only when the certificate differs from the register."),
         ("4", "Do not change the grey columns or the column headings. Save the file and upload it in Step 2."),
         ("", None), (cfg["credit_line"], None),
@@ -272,6 +273,9 @@ def gender_sheet_bytes(group, cfg: dict) -> bytes:
                        {"validate": "list", "source": ["General", "SC", "ST", "OBC"], "ignore_blank": True})
     ws.data_validation(1, ci["EWS override"], n, ci["EWS override"],
                        {"validate": "list", "source": ["Yes", "No"], "ignore_blank": True})
+    sc_, fc_ = (xlsxwriter.utility.xl_col_to_name(ci["Status"]), xlsxwriter.utility.xl_col_to_name(ci["From session"]))
+    ws.conditional_format(1, ci["Status"], n, ci["From session"], {   # TC / discontinued without a From session
+        "type": "formula", "criteria": f'=AND(${sc_}2<>"Active",${sc_}2<>"",${fc_}2="")', "format": f_red})
     g = xlsxwriter.utility.xl_col_to_name(ci["Gender"])
     ws.conditional_format(1, ci["Gender"], n, ci["Gender"], {"type": "blanks", "format": f_red})
     widths = {"Sl.No": 6, "Course (register)": 16, "Programme": 22, "Discipline": 16, "Admission Year": 10,

@@ -57,10 +57,12 @@ def _label(start: int) -> str:
     return f"{start}-{str(start + 1)[-2:]}"
 
 
-def read_status_tables(tables: dict) -> dict:
+def read_status_tables(tables: dict, blank_means_all: bool = False) -> dict:
     """tables: {sheet name: list of rows (lists of strings)}.
+    blank_means_all: a TC / discontinued row with an empty From session is taken as 'left in every session'
+    (otherwise the row is ignored and reported).
     Returns {"status_map", "corr_map", "table" (DataFrame), "warnings" (list), "sheets" (DataFrame)}."""
-    recs, corr, warns, used = [], [], [], []
+    recs, corr, warns, used, missing = [], [], [], [], []
     for tab, rows in tables.items():
         h, cmap = _find_header(rows)
         if h is None:
@@ -84,7 +86,14 @@ def read_status_tables(tables: dict) -> dict:
             rem = cell(r, "remarks")
             if status != "Active":
                 start = parse_session(frm)
-                if start is None:
+                if start is None and blank_means_all and not frm:
+                    missing.append({"Name": cell(r, "name") or code, "Candidate Code": code, "Status": status,
+                                    "Sheet": tab})
+                    recs.append({"sheet": tab, "code": code, "name": cell(r, "name"), "status": status,
+                                 "from_start": 0, "from_session": "all sessions", "remarks": rem})
+                elif start is None:
+                    missing.append({"Name": cell(r, "name") or code, "Candidate Code": code, "Status": status,
+                                    "Sheet": tab})
                     warns.append(f"Sheet '{tab}' row {ln} ({cell(r, 'name') or code}): status {status} but 'From "
                                  f"session' is empty or not like 2025-26 - row ignored.")
                 else:
@@ -118,7 +127,7 @@ def read_status_tables(tables: dict) -> dict:
                            "From session": v["from_session"], "Remarks": v["remarks"], "Sheet": v["sheet"]}
                           for c, v in status_map.items()],
                          columns=["Candidate Code", "Name", "Status", "From session", "Remarks", "Sheet"])
-    return {"status_map": status_map, "corr_map": corr_map, "table": table, "warnings": warns,
+    return {"status_map": status_map, "corr_map": corr_map, "table": table, "warnings": warns, "missing_session": pd.DataFrame(missing, columns=["Name", "Candidate Code", "Status", "Sheet"]),
             "sheets": pd.DataFrame(used, columns=["Sheet", "Read", "Rows"])}
 
 
